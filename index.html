@@ -635,7 +635,7 @@
     .poster-text-layer.manual-edit [data-text-block]:hover,
     .poster-text-layer.manual-edit [data-text-block].is-dragging {
       outline-color: color-mix(in srgb, var(--accent) 76%, transparent);
-      background: color-mix(in srgb, var(--surface) 18%, transparent);
+      background: color-mix(in srgb, var(--bg-card) 18%, transparent);
     }
 
     .poster-text-layer.manual-edit [data-text-block].is-dragging {
@@ -1803,10 +1803,10 @@
               </div>
             </div>
             <div class="upload-control">
-              <span class="hint" id="fileName">支持 JPG / PNG</span>
+              <span class="hint" id="fileName">支持 JPG / PNG / WebP</span>
               <span class="button secondary" style="pointer-events:none;">选择图片</span>
             </div>
-            <input class="file-input" id="referenceImage" type="file" accept="image/*" aria-label="上传产品参考图">
+            <input class="file-input" id="referenceImage" type="file" accept="image/png,image/jpeg,image/webp" aria-label="上传产品参考图">
           </div>
 
           <div class="card pad emphasis-card">
@@ -2187,6 +2187,7 @@
 
     const state = {
       referenceFile: null,
+      referencePreviewUrl: "",
       selectedRules: new Set(["completeProduct", "productTruth", "readableText", "cleanBackground", "premiumColor", "commercialCrop"]),
       apiConfig: {
         service: "local-proxy",
@@ -2530,20 +2531,29 @@
       return outputSpecs[size] || outputSpecs["1080x1440"];
     }
 
+    function getPreviewSize() {
+      return state.lastImageUrl && state.lastRun?.size ? state.lastRun.size : state.apiConfig.size;
+    }
+
+    function updateSizeHint(size = fields.modalSize?.value || state.apiConfig.size) {
+      if (sizeHint) sizeHint.textContent = getOutputSpec(size).hint;
+    }
+
     function updateOutputPreview() {
-      const spec = getOutputSpec(fields.modalSize.value || state.apiConfig.size);
+      const previewSize = getPreviewSize();
+      const spec = getOutputSpec(previewSize);
       resultFrame.style.aspectRatio = spec.ratioCss;
       fitPosterFrame();
-      canvasSize.textContent = (fields.modalSize.value || state.apiConfig.size).replace("x", " × ");
+      canvasSize.textContent = previewSize.replace("x", " × ");
       resultMeta.textContent = resultMeta.textContent.includes("已生成")
         ? resultMeta.textContent
         : `${spec.ratio} / 等待生成`;
-      if (sizeHint) sizeHint.textContent = spec.hint;
+      updateSizeHint();
     }
 
     function fitPosterFrame() {
       if (!canvasWrap || !resultFrame) return;
-      const spec = getOutputSpec(fields.modalSize?.value || state.apiConfig.size);
+      const spec = getOutputSpec(getPreviewSize());
       const [ratioW, ratioH] = spec.ratio.split(":").map(Number);
       if (!ratioW || !ratioH) return;
 
@@ -2766,7 +2776,7 @@
       state.promptManuallyEdited = false;
       updatePromptStats();
       document.getElementById("projectPill").querySelector("strong").textContent =
-        fields.designMode.options[fields.designMode.selectedIndex].textContent;
+        fields.designMode.options[fields.designMode.selectedIndex]?.textContent || currentStyleGuide().name;
       document.getElementById("designModeHint").textContent = designModeHint[fields.designMode.value] || "";
       updateOutputPreview();
       renderPosterTextLayer();
@@ -3168,6 +3178,72 @@
       setStatus("已退出内部访问。", "warning", 0, "真实状态：本机登录凭据已清除");
     }
 
+    const SUPPORTED_REFERENCE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+    const MAX_REFERENCE_EDGE = 2048;
+    const MAX_RAW_REFERENCE_BYTES = 4 * 1024 * 1024;
+
+    function detectReferenceMimeType(file) {
+      if (!file) return "";
+      const rawType = String(file.type || "").trim().toLowerCase();
+      const normalizedType = rawType === "image/jpg" ? "image/jpeg" : rawType;
+      if (normalizedType) {
+        return SUPPORTED_REFERENCE_TYPES.has(normalizedType) ? normalizedType : "";
+      }
+      const name = String(file.name || "").trim().toLowerCase();
+      if (name.endsWith(".png")) return "image/png";
+      if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+      if (name.endsWith(".webp")) return "image/webp";
+      return "";
+    }
+
+    async function prepareReferenceImage(file) {
+      const mimeType = detectReferenceMimeType(file);
+      if (!mimeType) {
+        throw new Error("参考图仅支持 PNG、JPG、WebP 格式，请转换格式后再上传。");
+      }
+
+      const canResizeInBrowser = typeof Blob !== "undefined"
+        && file instanceof Blob
+        && typeof URL?.createObjectURL === "function"
+        && typeof document?.createElement === "function";
+
+      if (canResizeInBrowser) {
+        const probeCanvas = document.createElement("canvas");
+        const has2d = typeof probeCanvas?.getContext === "function" && Boolean(probeCanvas.getContext("2d"));
+        if (has2d) {
+          const objectUrl = URL.createObjectURL(file);
+          try {
+            const img = await loadImageSource(objectUrl);
+            const width = img.naturalWidth || img.width;
+            const height = img.naturalHeight || img.height;
+            const maxEdge = Math.max(width, height);
+            if (width && height && (maxEdge > MAX_REFERENCE_EDGE || file.size > MAX_RAW_REFERENCE_BYTES)) {
+              const scale = maxEdge > MAX_REFERENCE_EDGE ? MAX_REFERENCE_EDGE / maxEdge : 1;
+              const targetW = Math.max(1, Math.round(width * scale));
+              const targetH = Math.max(1, Math.round(height * scale));
+              const canvas = document.createElement("canvas");
+              canvas.width = targetW;
+              canvas.height = targetH;
+              canvas.getContext("2d").drawImage(img, 0, 0, targetW, targetH);
+              const outputMime = (mimeType === "image/jpeg" || file.size > MAX_RAW_REFERENCE_BYTES) ? "image/jpeg" : mimeType;
+              const dataUrl = outputMime === "image/png"
+                ? canvas.toDataURL(outputMime)
+                : canvas.toDataURL(outputMime, 0.92);
+              const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+              return { base64, mimeType: outputMime };
+            }
+          } finally {
+            URL.revokeObjectURL?.(objectUrl);
+          }
+        }
+      }
+
+      return {
+        base64: await fileToBase64(file),
+        mimeType
+      };
+    }
+
     function fileToBase64(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -3252,7 +3328,7 @@
         matteRatioInRect(data, width, width - probe, height - probe, probe, probe)
       ];
       const darkCorners = cornerRatios.filter(ratio => ratio > 0.7).length;
-      if (darkCorners < 2) return imageSource;
+      if (darkCorners < 4) return imageSource;
 
       let minX = width;
       let minY = height;
@@ -3281,12 +3357,13 @@
 
       const cornerStillDark = () => {
         const sample = 10;
-        return (
-          matteRatioInRect(data, width, left + inset, top + inset, sample, sample) > 0.3 ||
-          matteRatioInRect(data, width, right - inset - sample + 1, top + inset, sample, sample) > 0.3 ||
-          matteRatioInRect(data, width, left + inset, bottom - inset - sample + 1, sample, sample) > 0.3 ||
+        const darkChecks = [
+          matteRatioInRect(data, width, left + inset, top + inset, sample, sample) > 0.3,
+          matteRatioInRect(data, width, right - inset - sample + 1, top + inset, sample, sample) > 0.3,
+          matteRatioInRect(data, width, left + inset, bottom - inset - sample + 1, sample, sample) > 0.3,
           matteRatioInRect(data, width, right - inset - sample + 1, bottom - inset - sample + 1, sample, sample) > 0.3
-        );
+        ];
+        return darkChecks.filter(Boolean).length >= 3;
       };
 
       while (inset < maxInset && cornerStillDark()) {
@@ -3849,7 +3926,7 @@
 
     async function callGeminiDirect(runConfig) {
       statusDetail.textContent = "真实状态：正在读取参考图";
-      const imageData = await fileToBase64(state.referenceFile);
+      const { base64: imageData, mimeType } = await prepareReferenceImage(state.referenceFile);
       statusDetail.textContent = "真实状态：已向 Gemini 发起请求，等待模型返回";
       const response = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models/${runConfig.model}:generateContent?key=${encodeURIComponent(runConfig.apiKey)}`,
@@ -3862,7 +3939,7 @@
                 { text: runConfig.prompt },
                 {
                   inline_data: {
-                    mime_type: state.referenceFile.type || "image/png",
+                    mime_type: mimeType,
                     data: imageData
                   }
                 }
@@ -3885,7 +3962,7 @@
     async function callLocalProxy(runConfig) {
       const isOpenAI = runConfig.model === IMAGE_MODEL_IDS.openai;
       statusDetail.textContent = "真实状态：正在读取参考图";
-      const imageData = await fileToBase64(state.referenceFile);
+      const { base64: imageData, mimeType } = await prepareReferenceImage(state.referenceFile);
       statusDetail.textContent = isOpenAI
         ? "真实状态：正在发送到 Worker，等待 OpenAI 生图或排队"
         : "真实状态：正在发送到 Worker；若模型空图或前方有人生成，会自动重试/排队";
@@ -3897,7 +3974,7 @@
       formData.append("model", runConfig.model);
       formData.append("service", runConfig.service);
       formData.append("reference_image_base64", imageData);
-      formData.append("reference_mime_type", state.referenceFile.type || "image/png");
+      formData.append("reference_mime_type", mimeType);
       state.pendingGenerationStats = null;
 
       const endpoint = isOpenAI
@@ -4076,12 +4153,14 @@
 
     function openSettings() {
       hydrateSettingsFields();
-      updateOutputPreview();
+      updateSizeHint();
       toggleServiceFields();
       settingsModal.classList.add("open");
     }
 
     function closeSettings() {
+      fields.modalSize.value = state.apiConfig.size;
+      updateSizeHint(state.apiConfig.size);
       settingsModal.classList.remove("open");
     }
 
@@ -4108,7 +4187,7 @@
     }
 
     document.querySelectorAll("input, textarea, select").forEach(input => {
-      const settingsIds = ["serviceSelect", "modalSize", "proxyEndpoint", "modalApiKey", "accessUsername", "accessPassword", "optimizerProvider", "deepseekApiKey", "deepseekModel", "deepseekEndpoint", "geminiOptimizerApiKey", "geminiOptimizerModel", "authUsername", "authPassword", "rememberAccess"];
+      const settingsIds = ["manualTextAdjust", "modalModel", "serviceSelect", "modalSize", "proxyEndpoint", "modalApiKey", "accessUsername", "accessPassword", "optimizerProvider", "deepseekApiKey", "deepseekModel", "deepseekEndpoint", "geminiOptimizerApiKey", "geminiOptimizerModel", "authUsername", "authPassword", "rememberAccess"];
       if (!settingsIds.includes(input.id) && input.type !== "file") {
         if (input.id === "promptOutput") {
           input.addEventListener("input", () => {
@@ -4134,14 +4213,30 @@
     document.getElementById("referenceImage").addEventListener("change", event => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
+      const mimeType = detectReferenceMimeType(file);
+      if (!mimeType) {
+        state.referenceFile = null;
+        if (state.referencePreviewUrl) {
+          URL.revokeObjectURL?.(state.referencePreviewUrl);
+          state.referencePreviewUrl = "";
+        }
+        event.target.value = "";
+        fileName.textContent = "支持 JPG / PNG / WebP";
+        setStatus("参考图仅支持 PNG、JPG、WebP 格式，请转换格式后再上传。", "error", 0, "真实状态：不支持的图片格式");
+        return;
+      }
 
+      if (state.referencePreviewUrl) {
+        URL.revokeObjectURL?.(state.referencePreviewUrl);
+      }
       state.referenceFile = file;
+      state.referencePreviewUrl = URL.createObjectURL(file);
       fileName.textContent = file.name;
       referencePreview.innerHTML = "";
       referencePreview.style.aspectRatio = "";
       const img = new Image();
       img.alt = "上传的产品参考图";
-      img.src = URL.createObjectURL(file);
+      img.src = state.referencePreviewUrl;
       referencePreview.appendChild(img);
       setStatus("产品图已上传，可以生成海报。", "success", 14, "真实状态：请求尚未发出");
     });
@@ -4176,7 +4271,7 @@
       refreshPrompt();
       setStatus("已恢复当前设计方向的默认预设。", "success", 0, "真实状态：请求尚未发出");
     });
-    fields.modalSize.addEventListener("change", updateOutputPreview);
+    fields.modalSize.addEventListener("change", () => updateSizeHint());
     canvasWrap.addEventListener("wheel", event => {
       if (canvasWrap.scrollHeight <= canvasWrap.clientHeight) return;
       const before = canvasWrap.scrollTop;
@@ -4246,7 +4341,8 @@
     fields.modalModel.addEventListener("change", () => {
       syncModelFromControl();
       persistSettings();
-      setStatus(`已切换模型：${fields.modalModel.options[fields.modalModel.selectedIndex].textContent}`, "success", 0, "真实状态：请求尚未发出");
+      if (!state.promptManuallyEdited) refreshPrompt();
+      setStatus(`已切换模型：${fields.modalModel.options[fields.modalModel.selectedIndex]?.textContent || fields.modalModel.value}`, "success", 0, "真实状态：请求尚未发出");
     });
 
     settingsModal.addEventListener("click", event => {
@@ -4286,7 +4382,7 @@
 
       function setColumns(left, main, right) {
         workspace.style.gridTemplateColumns =
-          `${left}px 8px ${main}px 8px ${right}px`;
+          `${left}px 4px ${main}px 4px ${right}px`;
         requestAnimationFrame(fitPosterFrame);
       }
 

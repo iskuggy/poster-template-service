@@ -173,8 +173,11 @@ function browserFixture(fetch) {
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       id, value: "", textContent: "", options: [], style: { setProperty() {} }, dataset: {},
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      setAttribute() {},
+      getBoundingClientRect() { return { width: 520, height: 693, left: 0, top: 0, right: 520, bottom: 693 }; },
       querySelector(selector) { return selector === "strong" ? { textContent: "" } : null; },
+      querySelectorAll() { return []; },
       listeners: {},
       addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
       appendChild(option) { this.options.push(option); }
@@ -186,9 +189,9 @@ function browserFixture(fetch) {
   const context = vm.createContext({
     document: { getElementById: element, querySelector: () => null,
       querySelectorAll: selector => selector === "input, textarea, select"
-        ? ["promptOutput", "brand", "headline", "subtitle", "sellingPoint"].map(element)
+        ? ["promptOutput", "brand", "headline", "subtitle", "sellingPoint", "manualTextAdjust", "modalModel"].map(element)
         : [],
-      addEventListener() {}, createElement: () => ({ value: "", textContent: "" }) },
+      addEventListener() {}, createElement: () => ({ value: "", textContent: "", style: { setProperty() {} }, className: "", classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, dataset: {}, querySelectorAll: () => [] }) },
     getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }),
     window: { location: { protocol: "https:", hostname: "iskuggy.github.io" }, addEventListener() {} },
     localStorage: {
@@ -208,6 +211,7 @@ function browserFixture(fetch) {
     URL: new Proxy(URL, {
       get(target, prop, receiver) {
         if (prop === "createObjectURL") return () => "blob:test";
+        if (prop === "revokeObjectURL") return () => {};
         const value = Reflect.get(target, prop, receiver);
         return typeof value === "function" ? value.bind(target) : value;
       }
@@ -218,7 +222,7 @@ function browserFixture(fetch) {
   // Load actual app declarations and event wiring without auto-login or DOM rendering.
   const startup = script.lastIndexOf("    configureServiceOptionsForDeployment();");
   vm.runInContext(script.slice(0, startup) + `
-    globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy, buildPrompt, generateImage };
+    globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy, buildPrompt, generateImage, closeSettings, saveSettings, updateOutputPreview, detectReferenceMimeType, prepareReferenceImage, removeOuterDarkMatte, renderResult };
     fileToBase64 = async () => "${PNG}";
   `, context);
   return { app: context.app, elements, store, clipboard };
@@ -384,4 +388,178 @@ test("copying, replacing the photo, editing poster copy, and retry keep a hand-e
   assert.equal(app.state.promptManuallyEdited, true);
   await app.generateImage();
   assert.equal(sent.at(-1), retried.edited);
+});
+
+test("toggling manual text adjust and switching model keep a hand-edited prompt while auto prompt updates on model switch", () => {
+  const f = fixture();
+  const { app, elements } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+  const designMode = elements.get("designMode");
+  designMode.value = "cinematic";
+  designMode.options = [{ textContent: "电影自然光" }];
+  designMode.selectedIndex = 0;
+
+  const modelSelect = elements.get("modalModel");
+  modelSelect.options = [
+    { value: NANO3, textContent: "Nano Banana 3（最新）" },
+    { value: OPENAI, textContent: "GPT Image 2.5" }
+  ];
+  modelSelect.selectedIndex = 0;
+  modelSelect.value = NANO3;
+
+  const manualToggle = elements.get("manualTextAdjust");
+  manualToggle.checked = false;
+
+  const { prompt, edited } = armHandEditedPrompt(elements);
+  for (const handler of manualToggle.listeners.change || []) handler({ target: manualToggle });
+  assert.equal(prompt.value, edited);
+  assert.equal(app.state.promptManuallyEdited, true);
+
+  modelSelect.selectedIndex = 1;
+  modelSelect.value = OPENAI;
+  for (const handler of modelSelect.listeners.change || []) handler();
+  assert.equal(prompt.value, edited);
+  assert.equal(app.state.promptManuallyEdited, true);
+
+  app.state.promptManuallyEdited = false;
+  modelSelect.selectedIndex = 0;
+  modelSelect.value = NANO3;
+  for (const handler of modelSelect.listeners.change || []) handler();
+  assert.equal(app.state.promptManuallyEdited, false);
+  assert.match(prompt.value, /Nano Banana 3/);
+});
+
+test("cancelling size change restores modalSize and saving a new size keeps an existing poster preview matched to export", async () => {
+  const f = fixture();
+  const { app, elements } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+  const designMode = elements.get("designMode");
+  designMode.value = "cinematic";
+  designMode.options = [{ textContent: "电影自然光" }];
+  designMode.selectedIndex = 0;
+
+  const modalSize = elements.get("modalSize");
+  const resultFrame = elements.get("resultFrame");
+  const canvasSize = elements.get("canvasSize");
+  const sizeHint = elements.get("sizeHint");
+
+  app.state.apiConfig.size = "1080x1440";
+  modalSize.value = "1080x1440";
+  app.updateOutputPreview();
+  assert.equal(resultFrame.style.aspectRatio, "3 / 4");
+  assert.equal(canvasSize.textContent, "1080 × 1440");
+
+  modalSize.value = "1080x1080";
+  for (const handler of modalSize.listeners.change || []) handler();
+  assert.equal(resultFrame.style.aspectRatio, "3 / 4");
+  assert.equal(canvasSize.textContent, "1080 × 1440");
+  assert.match(sizeHint.textContent, /商品主图/);
+
+  app.closeSettings();
+  assert.equal(modalSize.value, "1080x1440");
+  assert.match(sizeHint.textContent, /小红书图文封面/);
+
+  await app.renderResult(`data:image/png;base64,${PNG}`, { ...app.state.apiConfig, size: "1080x1440" });
+  app.state.lastRun = { ...app.state.apiConfig, size: "1080x1440" };
+  modalSize.value = "1080x1080";
+  app.saveSettings();
+  assert.equal(app.state.apiConfig.size, "1080x1080");
+  assert.equal(resultFrame.style.aspectRatio, "3 / 4");
+  assert.equal(canvasSize.textContent, "1080 × 1440");
+});
+
+test("unsupported image formats like HEIC are rejected instead of being mislabeled as PNG", async () => {
+  const f = fixture();
+  const { app, elements } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+
+  assert.equal(app.detectReferenceMimeType({ name: "photo.heic", type: "" }), "");
+  assert.equal(app.detectReferenceMimeType({ name: "photo.heic", type: "image/heic" }), "");
+  assert.equal(app.detectReferenceMimeType({ name: "photo.jpg", type: "" }), "image/jpeg");
+  assert.equal(app.detectReferenceMimeType({ name: "photo.webp", type: "image/webp" }), "image/webp");
+
+  await assert.rejects(app.prepareReferenceImage({ name: "photo.heic", type: "" }), /PNG、JPG、WebP/);
+  await assert.rejects(app.prepareReferenceImage({ name: "photo.heic", type: "image/heic" }), /PNG、JPG、WebP/);
+
+  const reference = elements.get("referenceImage");
+  reference.files = [{ name: "photo.heic", type: "" }];
+  for (const handler of reference.listeners.change || []) handler({ target: reference });
+  assert.equal(app.state.referenceFile, null);
+  assert.match(elements.get("statusMessage").textContent, /PNG、JPG、WebP/);
+});
+
+test("removeOuterDarkMatte ignores 2-corner dark photos and trims true 4-corner dark frames", async () => {
+  const width = 100;
+  const height = 100;
+  let activePixels = null;
+
+  function makePixels(painter) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const [r, g, b, a = 255] = painter(x, y);
+        const idx = (y * width + x) * 4;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = a;
+      }
+    }
+    return data;
+  }
+
+  const context = vm.createContext({
+    document: {
+      getElementById: id => ({ id, value: "", textContent: "", options: [], style: { setProperty() {} }, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, appendChild() {} }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      createElement(tag) {
+        if (tag !== "canvas") return { value: "", textContent: "", style: {} };
+        const canvas = {
+          width: 0,
+          height: 0,
+          data: null,
+          getContext() {
+            return {
+              drawImage(src) {
+                canvas.data = src.pixels ? new Uint8ClampedArray(src.pixels) : new Uint8ClampedArray(src.data);
+              },
+              getImageData() {
+                return { data: canvas.data };
+              }
+            };
+          },
+          toDataURL() {
+            return `data:image/png;base64,CROPPED_${canvas.width}x${canvas.height}`;
+          }
+        };
+        return canvas;
+      }
+    },
+    getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }),
+    window: { location: { protocol: "https:", hostname: "iskuggy.github.io" }, addEventListener() {} },
+    localStorage: { setItem() {}, getItem: () => null },
+    Image: class Image {
+      set src(value) {
+        this._src = value;
+        this.width = this.naturalWidth = width;
+        this.height = this.naturalHeight = height;
+        this.pixels = activePixels;
+        queueMicrotask(() => this.onload?.());
+      }
+      get src() { return this._src; }
+    },
+    FormData, AbortController, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, btoa, fetch: async () => ({})
+  });
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const startup = script.lastIndexOf("    configureServiceOptionsForDeployment();");
+  vm.runInContext(script.slice(0, startup) + "globalThis.removeOuterDarkMatte = removeOuterDarkMatte;", context);
+
+  // Night sky photo: top 2 corners dark, bottom 2 corners bright ground. Should not crop.
+  activePixels = makePixels((x, y) => (y < 40 ? [5, 5, 5] : [200, 180, 160]));
+  const nightSky = "data:image/png;base64,NIGHT_SKY";
+  assert.equal(await context.removeOuterDarkMatte(nightSky), nightSky);
+
+  // True 4-corner dark frame (10px border around bright center). Should crop.
+  activePixels = makePixels((x, y) => (x < 10 || x >= 90 || y < 10 || y >= 90 ? [4, 4, 4] : [220, 210, 200]));
+  const framed = "data:image/png;base64,FRAMED";
+  assert.equal(await context.removeOuterDarkMatte(framed), "data:image/png;base64,CROPPED_80x80");
 });
