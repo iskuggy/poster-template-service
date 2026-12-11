@@ -172,16 +172,22 @@ function browserFixture(fetch) {
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       id, value: "", textContent: "", options: [], style: {}, dataset: {},
-      classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, querySelector() { return null; },
+      classList: { toggle() {}, add() {}, remove() {} }, querySelector() { return null; },
+      listeners: {},
+      addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
       appendChild(option) { this.options.push(option); }
     });
     return elements.get(id);
   }
+  const store = {};
   const context = vm.createContext({
     document: { getElementById: element, querySelector: () => null, querySelectorAll: () => [],
       addEventListener() {}, createElement: () => ({ value: "", textContent: "" }) },
     window: { location: { protocol: "https:", hostname: "iskuggy.github.io" }, addEventListener() {} },
-    localStorage: { setItem() {} }, URL, FormData, AbortController, setTimeout, clearTimeout, btoa, fetch
+    localStorage: {
+      setItem(key, value) { store[key] = value; },
+      getItem(key) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null; }
+    }, URL, FormData, AbortController, setTimeout, clearTimeout, btoa, fetch
   });
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   // Load actual app declarations and event wiring without auto-login or DOM rendering.
@@ -190,8 +196,21 @@ function browserFixture(fetch) {
     globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy };
     fileToBase64 = async () => "${PNG}";
   `, context);
-  return { app: context.app, elements };
+  return { app: context.app, elements, store };
 }
+
+test("switching the model dropdown persists the choice so a reload restores it", () => {
+  const f = fixture();
+  const { app, elements, store } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+  const modelSelect = elements.get("modalModel");
+  modelSelect.options = [{ value: NANO3, textContent: "Nano Banana 3（最新）" }];
+  modelSelect.selectedIndex = 0;
+  modelSelect.value = NANO3;
+  for (const handler of modelSelect.listeners.change || []) handler();
+  const saved = JSON.parse(store.juxiaDesignLabSettings);
+  assert.equal(saved.apiConfig.model, NANO3);
+  assert.equal(app.state.apiConfig.model, NANO3);
+});
 
 test("browser offers OpenAI first, routes to its Worker endpoint and displays migrated success counts", async () => {
   const f = fixture();

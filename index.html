@@ -4234,6 +4234,7 @@
     fields.serviceSelect.addEventListener("change", toggleServiceFields);
     fields.modalModel.addEventListener("change", () => {
       syncModelFromControl();
+      persistSettings();
       setStatus(`已切换模型：${fields.modalModel.options[fields.modalModel.selectedIndex].textContent}`, "success", 0, "真实状态：请求尚未发出");
     });
 
