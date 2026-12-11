@@ -199,15 +199,15 @@ test("browser offers OpenAI first, routes to its Worker endpoint and displays mi
   app.state.apiConfig.accessUsername = f.env.ACCESS_USERNAME;
   app.state.apiConfig.accessPassword = f.env.ACCESS_PASSWORD;
   app.state.referenceFile = { type: "image/png" };
-  assert.equal(app.serviceModels["local-proxy"][0][0], OPENAI);
-  assert.equal(app.serviceModels["local-proxy"][1][0], NANO3);
+  assert.equal(app.serviceModels["local-proxy"][0][0], NANO3);
+  assert.equal(app.serviceModels["local-proxy"].at(-1)[0], OPENAI);
   assert.equal(app.serviceModels["gemini-direct"][0][0], NANO3);
   assert.equal(app.serviceModels["gemini-direct"].some(([model]) => model === OPENAI), false);
   assert.ok(app.getModelPromptStrategy(OPENAI).join().includes("OpenAI"));
   assert.ok(!app.getModelPromptStrategy(OPENAI).join().includes("Nano Banana"));
   assert.ok(app.getModelPromptStrategy(NANO3).join().includes("Nano Banana 3"));
-  assert.equal(html.indexOf('data-model-count="gpt-image-2.5-sunburst"') < html.indexOf('data-model-count="gemini-nano-banana-3"'), true);
   assert.equal(html.indexOf('data-model-count="gemini-nano-banana-3"') < html.indexOf('data-model-count="gemini-3-pro-image-preview"'), true);
+  assert.equal(html.indexOf('data-model-count="gemini-2.5-flash-image"') < html.indexOf('data-model-count="gpt-image-2.5-sunburst"'), true);
   app.applyGenerationStats(previousStats);
   assert.equal(elements.get("generationCountOpenAI").textContent, "0");
   assert.equal(app.getGenerationTotal(), 564);
