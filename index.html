@@ -2215,6 +2215,7 @@
       generationStatsUpdatedAt: "",
       pendingGenerationStats: null,
       isGenerating: false,
+      promptManuallyEdited: false,
       manualTextAdjustEnabled: true,
       textOffsets: createTextOffsets()
     };
@@ -2698,6 +2699,7 @@
       const guide = currentStyleGuide();
       const outputSpec = getOutputSpec(state.apiConfig.size);
       const modelStrategy = getModelPromptStrategy(fields.modalModel?.value || state.apiConfig.model);
+      const sceneBrief = fields.sceneBrief.value.trim();
 
       return [
         "请基于上传参考图片中的产品，创作一张可直接用于小红书封面的商业摄影海报底图。优先级从高到低：产品真实 > 当前模板风格边界 > 用户/临时预设指定的具体场景 > 构图安全区 > 摄影质感。",
@@ -2724,6 +2726,7 @@
         ...selectedRuleText().map(item => `- ${item}`),
         "",
         "四、构图与场景执行：",
+        ...(sceneBrief ? [`- 用户画面表达（必须落实，优先于笼统场景描述）：${sceneBrief}`] : []),
         `- ${fields.composition.value.trim()}`,
         "- 参考图中的产品是画面主角，保持产品结构准确、比例真实、边缘干净、材质高级。",
         "- 产品必须完整出镜，四周尤其底部要有明确安全边距；不要让产品贴住画面底边，不要让产品任何部分被裁切、遮挡或被画幅边缘压住。",
@@ -2760,6 +2763,7 @@
     function refreshPrompt() {
       const prompt = buildPrompt();
       promptOutput.value = prompt;
+      state.promptManuallyEdited = false;
       updatePromptStats();
       document.getElementById("projectPill").querySelector("strong").textContent =
         fields.designMode.options[fields.designMode.selectedIndex].textContent;
@@ -3958,7 +3962,7 @@
         return;
       }
 
-      refreshPrompt();
+      if (runOverride || !state.promptManuallyEdited) refreshPrompt();
 
       if (window.location.protocol === "file:") {
         resultMeta.textContent = "等待生成";
@@ -4106,7 +4110,12 @@
     document.querySelectorAll("input, textarea, select").forEach(input => {
       const settingsIds = ["serviceSelect", "modalSize", "proxyEndpoint", "modalApiKey", "accessUsername", "accessPassword", "optimizerProvider", "deepseekApiKey", "deepseekModel", "deepseekEndpoint", "geminiOptimizerApiKey", "geminiOptimizerModel", "authUsername", "authPassword", "rememberAccess"];
       if (!settingsIds.includes(input.id) && input.type !== "file") {
-        if (input.id === "designMode") {
+        if (input.id === "promptOutput") {
+          input.addEventListener("input", () => {
+            state.promptManuallyEdited = true;
+            updatePromptStats();
+          });
+        } else if (input.id === "designMode") {
           input.addEventListener("change", () => {
             applyDesignPreset();
             refreshPrompt();

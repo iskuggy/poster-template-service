@@ -32,11 +32,12 @@ function fixture(upstream = async () => Response.json({ data: [{ b64_json: PNG }
   return { env, calls, worker: context.worker, stats: () => stored, writes: () => writes };
 }
 
-function request({ path = "/api/openai-image", model = OPENAI, size = "1080x1440", image = true, auth = true, base64 = PNG, file = false } = {}) {
+function request({ path = "/api/openai-image", model = OPENAI, size = "1080x1440", image = true, auth = true, base64 = PNG, file = false, aspectRatio } = {}) {
   const form = new FormData();
   form.append("model", model);
   form.append("prompt", "保留参考图产品结构，生成电影自然光无字海报底图。");
   form.append("size", size);
+  if (aspectRatio) form.append("aspect_ratio", aspectRatio);
   if (image) {
     if (file) form.append("reference_image", new Blob([Buffer.from(PNG, "base64")], { type: "image/png" }), "reference.png");
     else {
@@ -171,8 +172,9 @@ function browserFixture(fetch) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      id, value: "", textContent: "", options: [], style: {}, dataset: {},
-      classList: { toggle() {}, add() {}, remove() {} }, querySelector() { return null; },
+      id, value: "", textContent: "", options: [], style: { setProperty() {} }, dataset: {},
+      classList: { toggle() {}, add() {}, remove() {} },
+      querySelector(selector) { return selector === "strong" ? { textContent: "" } : null; },
       listeners: {},
       addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
       appendChild(option) { this.options.push(option); }
@@ -181,8 +183,10 @@ function browserFixture(fetch) {
   }
   const store = {};
   const context = vm.createContext({
-    document: { getElementById: element, querySelector: () => null, querySelectorAll: () => [],
+    document: { getElementById: element, querySelector: () => null,
+      querySelectorAll: selector => selector === "input, textarea, select" ? [element("promptOutput")] : [],
       addEventListener() {}, createElement: () => ({ value: "", textContent: "" }) },
+    getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }),
     window: { location: { protocol: "https:", hostname: "iskuggy.github.io" }, addEventListener() {} },
     localStorage: {
       setItem(key, value) { store[key] = value; },
@@ -193,7 +197,7 @@ function browserFixture(fetch) {
   // Load actual app declarations and event wiring without auto-login or DOM rendering.
   const startup = script.lastIndexOf("    configureServiceOptionsForDeployment();");
   vm.runInContext(script.slice(0, startup) + `
-    globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy };
+    globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy, buildPrompt, generateImage };
     fileToBase64 = async () => "${PNG}";
   `, context);
   return { app: context.app, elements, store };
@@ -238,4 +242,69 @@ test("browser offers OpenAI first, routes to its Worker endpoint and displays mi
   assert.equal(elements.get("generationCountPro").textContent, "359");
   assert.equal(elements.get("generationCountFast").textContent, "205");
   assert.equal(elements.get("generationTotalCount").textContent, "565");
+});
+
+test("Gemini image requests pass a supported aspect ratio and omit any other", async () => {
+  for (const aspectRatio of ["3:4", "4:5", "1:1", "4:3"]) {
+    const f = fixture(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: PNG, mimeType: "image/png" } }] } }] }));
+    assert.equal((await f.worker.fetch(request({ path: "/api/gemini-image", model: NANO3, aspectRatio }), f.env)).status, 200);
+    const body = JSON.parse(f.calls[0].options.body);
+    assert.deepEqual(body.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
+    assert.equal(body.generationConfig.imageConfig.aspectRatio, aspectRatio);
+    assert.ok(f.calls[0].options.signal);
+  }
+
+  const skipped = fixture(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: PNG } }] } }] }));
+  assert.equal((await skipped.worker.fetch(request({ path: "/api/gemini-image", model: NANO3, aspectRatio: "21:9" }), skipped.env)).status, 200);
+  assert.equal(JSON.parse(skipped.calls[0].options.body).generationConfig.imageConfig, undefined);
+});
+
+test("Gemini aborts a hung image request instead of holding the queue", async () => {
+  const f = fixture((url, options) => new Promise((resolve, reject) => {
+    if (!options.signal) {
+      reject(new Error("missing abort signal"));
+      return;
+    }
+    options.signal.addEventListener("abort", () => {
+      const error = new Error("The operation was aborted");
+      error.name = "AbortError";
+      reject(error);
+    });
+  }));
+  f.env.GEMINI_TIMEOUT_MS = 30;
+  const response = await f.worker.fetch(request({ path: "/api/gemini-image", model: NANO3, aspectRatio: "3:4" }), f.env);
+  assert.equal(response.status, 502);
+  const payload = await response.json();
+  assert.equal(payload.error.code, "GEMINI_TIMEOUT");
+  assert.match(payload.error.message, /超时/);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.writes(), 0);
+});
+
+test("scene brief is included in the generation prompt and omitted when blank", () => {
+  const f = fixture();
+  const { app } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+  app.fields.sceneBrief.value = "湖边黄昏，钓箱放在船头";
+  assert.match(app.buildPrompt(), /用户画面表达（必须落实，优先于笼统场景描述）：湖边黄昏，钓箱放在船头/);
+  app.fields.sceneBrief.value = "   ";
+  const blank = app.buildPrompt();
+  assert.equal(blank.includes("湖边黄昏"), false);
+  assert.equal(blank.includes("必须落实"), false);
+});
+
+test("a hand-edited advanced prompt survives typing and generating", async () => {
+  const f = fixture();
+  const { app, elements } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
+  const designMode = elements.get("designMode");
+  designMode.value = "cinematic";
+  designMode.options = [{ textContent: "电影自然光" }];
+  designMode.selectedIndex = 0;
+  const prompt = elements.get("promptOutput");
+  const edited = "只保留这一句手改提示：湖面侧逆光，不要模板长文。";
+  prompt.value = edited;
+  for (const handler of prompt.listeners.input) handler();
+  assert.equal(prompt.value, edited);
+  assert.equal(app.state.promptManuallyEdited, true);
+  await app.generateImage();
+  assert.equal(prompt.value, edited);
 });

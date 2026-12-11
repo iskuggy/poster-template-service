@@ -8,6 +8,8 @@ const IMAGE_MODEL_IDS = {
   pro: "gemini-3-pro-image-preview",
   fast: "gemini-2.5-flash-image"
 };
+const GEMINI_ASPECT_RATIOS = new Set(["1:1", "3:4", "4:3", "4:5"]);
+const DEFAULT_GEMINI_TIMEOUT_MS = 90000;
 
 let generationTail = Promise.resolve();
 
@@ -196,16 +198,30 @@ function shouldRetryGemini(status, data) {
   return /high demand|temporar|try again|overloaded|rate limit|空|稍后/i.test(message);
 }
 
-async function requestGeminiImage({ prompt, model, mimeType, imageData, env, attempt }) {
+function geminiTimeoutMs(env) {
+  const configured = Number(env.GEMINI_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_GEMINI_TIMEOUT_MS;
+}
+
+function geminiImageConfig(aspectRatio) {
+  const ratio = String(aspectRatio || "").trim();
+  return GEMINI_ASPECT_RATIOS.has(ratio) ? { aspectRatio: ratio } : null;
+}
+
+async function requestGeminiImage({ prompt, model, mimeType, imageData, aspectRatio, env, attempt }) {
   const retryNote = attempt > 1
     ? "\n\n重试硬约束：上一次响应没有可用图片或模型临时繁忙。本次必须返回 IMAGE 模态的完整海报底图，不要只返回文字说明，不要解释。"
     : "";
+  const imageConfig = geminiImageConfig(aspectRatio);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), geminiTimeoutMs(env));
 
   let upstream;
   try {
     upstream = await fetch(`${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         contents: [{
           parts: [
@@ -219,15 +235,24 @@ async function requestGeminiImage({ prompt, model, mimeType, imageData, env, att
           ]
         }],
         generationConfig: {
-          responseModalities: ["TEXT", "IMAGE"]
+          responseModalities: ["TEXT", "IMAGE"],
+          ...(imageConfig ? { imageConfig } : {})
         }
       })
     });
   } catch (error) {
+    if (error?.name === "AbortError") {
+      const timeoutError = new Error("Gemini 生图请求超时，请稍后重新生成。");
+      timeoutError.code = "GEMINI_TIMEOUT";
+      timeoutError.retryable = true;
+      throw timeoutError;
+    }
     const upstreamError = new Error(`Gemini upstream fetch failed: ${error?.message || "unknown error"}`);
     upstreamError.code = "GEMINI_UPSTREAM_FETCH_FAILED";
     upstreamError.retryable = true;
     throw upstreamError;
+  } finally {
+    clearTimeout(timeout);
   }
 
   const data = await upstream.json().catch(() => ({}));
@@ -250,6 +275,7 @@ async function handleGeminiImage(request, env) {
       const formData = await request.formData();
       const prompt = String(formData.get("prompt") || "").trim();
       const model = String(formData.get("model") || "gemini-3-pro-image-preview").trim();
+      const aspectRatio = String(formData.get("aspect_ratio") || "").trim();
       const suppliedImageData = String(formData.get("reference_image_base64") || "").trim();
       const suppliedMimeType = String(formData.get("reference_mime_type") || "").trim();
       const file = formData.get("reference_image");
@@ -270,7 +296,7 @@ async function handleGeminiImage(request, env) {
       let lastSummary = "";
 
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        const { upstream, data } = await requestGeminiImage({ prompt, model, mimeType, imageData, env, attempt });
+        const { upstream, data } = await requestGeminiImage({ prompt, model, mimeType, imageData, aspectRatio, env, attempt });
         lastData = data;
         lastStatus = upstream.status;
 
