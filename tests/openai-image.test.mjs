@@ -6,6 +6,7 @@ import { test } from "node:test";
 const source = await readFile(new URL("../cloudflare-worker.js", import.meta.url), "utf8");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const OPENAI = "gpt-image-2.5-sunburst";
+const NANO3 = "gemini-nano-banana-3";
 const PRO = "gemini-3-pro-image-preview";
 const FAST = "gemini-2.5-flash-image";
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT1EAAAAASUVORK5CYII=";
@@ -54,7 +55,7 @@ test("OpenAI sends the reference image and counts one success without changing N
   assert.equal(response.status, 200);
   const payload = await response.json();
   assert.equal(payload.imageUrl, `data:image/png;base64,${PNG}`);
-  assert.deepEqual(payload.stats.counts, { [OPENAI]: 1, [PRO]: 359, [FAST]: 205 });
+  assert.deepEqual(payload.stats.counts, { [OPENAI]: 1, [NANO3]: 0, [PRO]: 359, [FAST]: 205 });
   assert.equal(payload.stats.total, 565);
   assert.equal(f.writes(), 1);
   assert.equal(response.headers.get("Access-Control-Allow-Origin"), f.env.ALLOWED_ORIGIN);
@@ -76,9 +77,19 @@ test("old KV data gains an OpenAI zero without resetting prior totals", async ()
     headers: { Authorization: `Basic ${btoa("test-team:test-password")}` }
   }), f.env);
   const { stats } = await response.json();
-  assert.deepEqual(stats.counts, { [OPENAI]: 0, [PRO]: 359, [FAST]: 205 });
+  assert.deepEqual(stats.counts, { [OPENAI]: 0, [NANO3]: 0, [PRO]: 359, [FAST]: 205 });
   assert.equal(stats.total, 564);
   assert.equal(f.writes(), 0);
+});
+
+test("Nano Banana 3 generation increments its own count and keeps every other history", async () => {
+  const f = fixture(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: PNG, mimeType: "image/png" } }] } }] }));
+  const response = await f.worker.fetch(request({ path: "/api/gemini-image", model: NANO3 }), f.env);
+  assert.equal(response.status, 200);
+  const { stats } = await response.json();
+  assert.deepEqual(stats.counts, { [OPENAI]: 0, [NANO3]: 1, [PRO]: 359, [FAST]: 205 });
+  assert.equal(stats.total, 565);
+  assert.equal(f.calls[0].url.includes(`/${encodeURIComponent(NANO3)}:generateContent`), true);
 });
 
 test("each selected size maps to valid OpenAI dimensions and exports retain their own dimensions", async () => {
@@ -132,7 +143,7 @@ test("existing Gemini generation still increments only its own model", async () 
   const response = await f.worker.fetch(request({ path: "/api/gemini-image", model: FAST }), f.env);
   assert.equal(response.status, 200);
   const { stats } = await response.json();
-  assert.deepEqual(stats.counts, { [OPENAI]: 0, [PRO]: 359, [FAST]: 206 });
+  assert.deepEqual(stats.counts, { [OPENAI]: 0, [NANO3]: 0, [PRO]: 359, [FAST]: 206 });
   assert.equal(stats.total, 565);
 });
 
@@ -153,7 +164,7 @@ test("OpenAI and Gemini share the existing instance queue and cumulative counts"
   release();
   assert.equal((await first).status, 200); assert.equal((await second).status, 200);
   assert.equal(f.stats().total, 566);
-  assert.deepEqual(f.stats().counts, { [OPENAI]: 1, [PRO]: 360, [FAST]: 205 });
+  assert.deepEqual(f.stats().counts, { [OPENAI]: 1, [NANO3]: 0, [PRO]: 360, [FAST]: 205 });
 });
 
 function browserFixture(fetch) {
@@ -189,10 +200,14 @@ test("browser offers OpenAI first, routes to its Worker endpoint and displays mi
   app.state.apiConfig.accessPassword = f.env.ACCESS_PASSWORD;
   app.state.referenceFile = { type: "image/png" };
   assert.equal(app.serviceModels["local-proxy"][0][0], OPENAI);
+  assert.equal(app.serviceModels["local-proxy"][1][0], NANO3);
+  assert.equal(app.serviceModels["gemini-direct"][0][0], NANO3);
   assert.equal(app.serviceModels["gemini-direct"].some(([model]) => model === OPENAI), false);
   assert.ok(app.getModelPromptStrategy(OPENAI).join().includes("OpenAI"));
   assert.ok(!app.getModelPromptStrategy(OPENAI).join().includes("Nano Banana"));
-  assert.equal(html.indexOf('data-model-count="gpt-image-2.5-sunburst"') < html.indexOf('data-model-count="gemini-3-pro-image-preview"'), true);
+  assert.ok(app.getModelPromptStrategy(NANO3).join().includes("Nano Banana 3"));
+  assert.equal(html.indexOf('data-model-count="gpt-image-2.5-sunburst"') < html.indexOf('data-model-count="gemini-nano-banana-3"'), true);
+  assert.equal(html.indexOf('data-model-count="gemini-nano-banana-3"') < html.indexOf('data-model-count="gemini-3-pro-image-preview"'), true);
   app.applyGenerationStats(previousStats);
   assert.equal(elements.get("generationCountOpenAI").textContent, "0");
   assert.equal(app.getGenerationTotal(), 564);
@@ -200,6 +215,7 @@ test("browser offers OpenAI first, routes to its Worker endpoint and displays mi
   assert.equal(image, `data:image/png;base64,${PNG}`);
   app.applyGenerationStats(app.state.pendingGenerationStats);
   assert.equal(elements.get("generationCountOpenAI").textContent, "1");
+  assert.equal(elements.get("generationCountNano3").textContent, "0");
   assert.equal(elements.get("generationCountPro").textContent, "359");
   assert.equal(elements.get("generationCountFast").textContent, "205");
   assert.equal(elements.get("generationTotalCount").textContent, "565");

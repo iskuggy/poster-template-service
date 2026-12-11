@@ -1998,6 +1998,7 @@
               <label for="modalModel">生成模型</label>
               <select id="modalModel">
                 <option value="gpt-image-2.5-sunburst" selected>GPT Image 2.5</option>
+                <option value="gemini-nano-banana-3">Nano Banana 3（最新）</option>
                 <option value="gemini-3-pro-image-preview">Nano Banana Pro（最强）</option>
                 <option value="gemini-2.5-flash-image">Nano Banana（更快）</option>
               </select>
@@ -2012,6 +2013,11 @@
                   <span class="model-count-label">GPT Image 2.5</span>
                   <div class="model-count-value"><strong id="generationCountOpenAI">0</strong><span>张</span></div>
                   <span class="model-count-note">OpenAI · 产品参考图生图</span>
+                </div>
+                <div class="model-count" data-model-count="gemini-nano-banana-3">
+                  <span class="model-count-label">Nano Banana 3</span>
+                  <div class="model-count-value"><strong id="generationCountNano3">0</strong><span>张</span></div>
+                  <span class="model-count-note">最新 · 更强一致性</span>
                 </div>
                 <div class="model-count" data-model-count="gemini-3-pro-image-preview">
                   <span class="model-count-label">Nano Banana Pro</span>
@@ -2165,12 +2171,14 @@
 
     const IMAGE_MODEL_IDS = {
       openai: "gpt-image-2.5-sunburst",
+      nano3: "gemini-nano-banana-3",
       pro: "gemini-3-pro-image-preview",
       fast: "gemini-2.5-flash-image"
     };
 
     const DEFAULT_GENERATION_COUNTS = {
       [IMAGE_MODEL_IDS.openai]: 0,
+      [IMAGE_MODEL_IDS.nano3]: 0,
       [IMAGE_MODEL_IDS.pro]: 0,
       [IMAGE_MODEL_IDS.fast]: 0
     };
@@ -2336,11 +2344,13 @@
 
     const serviceModels = {
       "gemini-direct": [
+        ["gemini-nano-banana-3", "Nano Banana 3（最新）"],
         ["gemini-3-pro-image-preview", "Nano Banana Pro（最强）"],
         ["gemini-2.5-flash-image", "Nano Banana（更快）"]
       ],
       "local-proxy": [
         ["gpt-image-2.5-sunburst", "GPT Image 2.5"],
+        ["gemini-nano-banana-3", "Nano Banana 3（最新）"],
         ["gemini-3-pro-image-preview", "Nano Banana Pro（最强）"],
         ["gemini-2.5-flash-image", "Nano Banana（更快）"]
       ]
@@ -2369,6 +2379,7 @@
     const generationStatsStatus = document.getElementById("generationStatsStatus");
     const generationTotalCount = document.getElementById("generationTotalCount");
     const generationCountOpenAI = document.getElementById("generationCountOpenAI");
+    const generationCountNano3 = document.getElementById("generationCountNano3");
     const generationCountPro = document.getElementById("generationCountPro");
     const generationCountFast = document.getElementById("generationCountFast");
     const modelCountCards = document.querySelectorAll("[data-model-count]");
@@ -2605,6 +2616,7 @@
       state.generationCounts = normalizeGenerationCounts(state.generationCounts);
       generationTotalCount.textContent = String(getGenerationTotal());
       generationCountOpenAI.textContent = String(state.generationCounts[IMAGE_MODEL_IDS.openai] || 0);
+      generationCountNano3.textContent = String(state.generationCounts[IMAGE_MODEL_IDS.nano3] || 0);
       generationCountPro.textContent = String(state.generationCounts[IMAGE_MODEL_IDS.pro] || 0);
       generationCountFast.textContent = String(state.generationCounts[IMAGE_MODEL_IDS.fast] || 0);
 
@@ -2660,6 +2672,12 @@
         return [
           "模型策略：OpenAI GPT Image 2.5。以参考图为准保留产品外观、比例、材质、颜色和结构，构建真实商业摄影场景。",
           "只生成无字海报底图，不生成品牌、标题或卖点文字；为前端排版保留自然、低干扰的文字区域。"
+        ];
+      }
+      if (model === IMAGE_MODEL_IDS.nano3) {
+        return [
+          "模型策略：Nano Banana 3（最新）。多参考一致性最强，对象级理解更准，画面细节与材质表现更稳，优先保证产品真实与商业摄影质感。",
+          "只生成无字海报底图，不生成品牌、标题或卖点文字；保持产品完整与真实比例，为前端文字层预留干净、低干扰的背景区域。"
         ];
       }
       if (model === "gemini-2.5-flash-image") {

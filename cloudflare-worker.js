@@ -4,6 +4,7 @@ const OPENAI_IMAGE_ENDPOINT = "https://api.openai.com/v1/images/edits";
 const STATS_KEY = "generation-stats:v1";
 const IMAGE_MODEL_IDS = {
   openai: "gpt-image-2.5-sunburst",
+  nano3: "gemini-nano-banana-3",
   pro: "gemini-3-pro-image-preview",
   fast: "gemini-2.5-flash-image"
 };
@@ -42,6 +43,7 @@ function defaultGenerationStats() {
   return {
     counts: {
       [IMAGE_MODEL_IDS.openai]: 0,
+      [IMAGE_MODEL_IDS.nano3]: 0,
       [IMAGE_MODEL_IDS.pro]: 0,
       [IMAGE_MODEL_IDS.fast]: 0
     },

@@ -58,7 +58,7 @@ https://juxia-poster-api.skuggy3860.workers.dev/api/gemini-image
 - 默认生成模型为 `GPT Image 2.5`，官方模型 ID 为 `gpt-image-2.5-sunburst`；浏览器已保存的模型选择仍优先使用。
 - 通过同一个 Worker 的 `/api/openai-image` 接口调用 OpenAI `/v1/images/edits`，携带产品参考图；密钥只存储在 Worker 的 `OPENAI_API_KEY` secret 中。
 - 固定每次生成一张 PNG，质量为 `high`；仅在 OpenAI 成功返回图片后累计一次。失败、空响应和缺少密钥不计数，不自动重试付费出图请求。
-- 复用现有 `generation-stats:v1` KV 记录，保留两个 Nano Banana 模型的历史次数，新增 OpenAI 计数默认为 0，总次数包含三个模型。
+- 复用现有 `generation-stats:v1` KV 记录，保留两个 Nano Banana 模型的历史次数，新增 OpenAI 计数默认为 0，总次数包含三个模型。此后又新增 Nano Banana 3（`gemini-nano-banana-3`）计数，共四个模型；旧 KV 数据读取时自动补 0，不会清空历史次数。
 - OpenAI 要求生成尺寸为 16 的倍数，Worker 按相同比例选择有效尺寸（3:4 为 1056×1408、高清 3:4 为 1248×1664、4:5 为 1088×1360、1:1 为 1088×1088、4:3 为 1408×1056），下载仍使用用户选择的最终尺寸。
 - 更新顺序：配置 `OPENAI_API_KEY`，验证真实参考图出图，再部署 Worker，最后发布 GitHub Pages。已有浏览器保存的模型选择保持不变。
 
