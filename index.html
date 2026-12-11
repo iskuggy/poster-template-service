@@ -3962,7 +3962,7 @@
         return;
       }
 
-      if (runOverride || !state.promptManuallyEdited) refreshPrompt();
+      if (!runOverride && !state.promptManuallyEdited) refreshPrompt();
 
       if (window.location.protocol === "file:") {
         resultMeta.textContent = "等待生成";
@@ -4115,6 +4115,10 @@
             state.promptManuallyEdited = true;
             updatePromptStats();
           });
+        } else if (["brand", "headline", "subtitle", "sellingPoint"].includes(input.id)) {
+          const updatePosterCopy = () => renderPosterTextLayer();
+          input.addEventListener("input", updatePosterCopy);
+          input.addEventListener("change", updatePosterCopy);
         } else if (input.id === "designMode") {
           input.addEventListener("change", () => {
             applyDesignPreset();
@@ -4140,7 +4144,6 @@
       img.src = URL.createObjectURL(file);
       referencePreview.appendChild(img);
       setStatus("产品图已上传，可以生成海报。", "success", 14, "真实状态：请求尚未发出");
-      refreshPrompt();
     });
 
     document.getElementById("ruleChips").addEventListener("click", event => {
@@ -4159,7 +4162,6 @@
     });
 
     document.getElementById("copyPrompt").addEventListener("click", async () => {
-      refreshPrompt();
       await navigator.clipboard.writeText(promptOutput.value);
       setStatus("Prompt 已复制。", "success");
     });

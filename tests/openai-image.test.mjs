@@ -182,16 +182,37 @@ function browserFixture(fetch) {
     return elements.get(id);
   }
   const store = {};
+  const clipboard = { text: "", async writeText(text) { this.text = text; } };
   const context = vm.createContext({
     document: { getElementById: element, querySelector: () => null,
-      querySelectorAll: selector => selector === "input, textarea, select" ? [element("promptOutput")] : [],
+      querySelectorAll: selector => selector === "input, textarea, select"
+        ? ["promptOutput", "brand", "headline", "subtitle", "sellingPoint"].map(element)
+        : [],
       addEventListener() {}, createElement: () => ({ value: "", textContent: "" }) },
     getComputedStyle: () => ({ paddingLeft: "0px", paddingRight: "0px" }),
     window: { location: { protocol: "https:", hostname: "iskuggy.github.io" }, addEventListener() {} },
     localStorage: {
       setItem(key, value) { store[key] = value; },
       getItem(key) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null; }
-    }, URL, FormData, AbortController, setTimeout, clearTimeout, btoa, fetch
+    },
+    navigator: { clipboard },
+    Image: class Image {
+      set src(value) {
+        this._src = value;
+        this.width = this.naturalWidth = 1;
+        this.height = this.naturalHeight = 1;
+        queueMicrotask(() => this.onload?.());
+      }
+      get src() { return this._src; }
+    },
+    URL: new Proxy(URL, {
+      get(target, prop, receiver) {
+        if (prop === "createObjectURL") return () => "blob:test";
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    }),
+    FormData, AbortController, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, btoa, fetch
   });
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   // Load actual app declarations and event wiring without auto-login or DOM rendering.
@@ -200,7 +221,26 @@ function browserFixture(fetch) {
     globalThis.app = { state, fields, serviceModels, applyGenerationStats, getGenerationTotal, getModelPromptStrategy, callLocalProxy, buildPrompt, generateImage };
     fileToBase64 = async () => "${PNG}";
   `, context);
-  return { app: context.app, elements, store };
+  return { app: context.app, elements, store, clipboard };
+}
+
+function armHandEditedPrompt(elements) {
+  const designMode = elements.get("designMode");
+  designMode.value = "cinematic";
+  designMode.options = [{ textContent: "电影自然光" }];
+  designMode.selectedIndex = 0;
+  const prompt = elements.get("promptOutput");
+  const edited = "只保留这一句手改提示：湖面侧逆光，不要模板长文。";
+  prompt.value = edited;
+  for (const handler of prompt.listeners.input) handler();
+  return { prompt, edited };
+}
+
+function allowGeneration(app, env) {
+  app.state.apiConfig.accessUsername = env.ACCESS_USERNAME;
+  app.state.apiConfig.accessPassword = env.ACCESS_PASSWORD;
+  app.state.referenceFile = { type: "image/png" };
+  app.fields.modalModel.value = NANO3;
 }
 
 test("switching the model dropdown persists the choice so a reload restores it", () => {
@@ -293,18 +333,55 @@ test("scene brief is included in the generation prompt and omitted when blank", 
 });
 
 test("a hand-edited advanced prompt survives typing and generating", async () => {
-  const f = fixture();
-  const { app, elements } = browserFixture(async (url, options) => f.worker.fetch(new Request(url, options), f.env));
-  const designMode = elements.get("designMode");
-  designMode.value = "cinematic";
-  designMode.options = [{ textContent: "电影自然光" }];
-  designMode.selectedIndex = 0;
-  const prompt = elements.get("promptOutput");
-  const edited = "只保留这一句手改提示：湖面侧逆光，不要模板长文。";
-  prompt.value = edited;
-  for (const handler of prompt.listeners.input) handler();
+  const f = fixture(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: PNG, mimeType: "image/png" } }] } }] }));
+  const sent = [];
+  const { app, elements } = browserFixture(async (url, options) => {
+    sent.push(options.body.get("prompt"));
+    return f.worker.fetch(new Request(url, options), f.env);
+  });
+  allowGeneration(app, f.env);
+  const { prompt, edited } = armHandEditedPrompt(elements);
   assert.equal(prompt.value, edited);
   assert.equal(app.state.promptManuallyEdited, true);
   await app.generateImage();
+  assert.equal(sent.at(-1), edited);
   assert.equal(prompt.value, edited);
+});
+
+test("copying, replacing the photo, editing poster copy, and retry keep a hand-edited prompt", async () => {
+  const f = fixture(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: PNG, mimeType: "image/png" } }] } }] }));
+  const sent = [];
+  const { app, elements, clipboard } = browserFixture(async (url, options) => {
+    sent.push(options.body.get("prompt"));
+    return f.worker.fetch(new Request(url, options), f.env);
+  });
+  allowGeneration(app, f.env);
+
+  const copied = armHandEditedPrompt(elements);
+  for (const handler of elements.get("copyPrompt").listeners.click) await handler();
+  assert.equal(copied.prompt.value, copied.edited);
+  assert.equal(clipboard.text, copied.edited);
+
+  const replaced = armHandEditedPrompt(elements);
+  const reference = elements.get("referenceImage");
+  reference.files = [{ name: "box.png", type: "image/png" }];
+  for (const handler of reference.listeners.change) handler({ target: reference });
+  assert.equal(replaced.prompt.value, replaced.edited);
+
+  for (const id of ["brand", "headline", "subtitle", "sellingPoint"]) {
+    const armed = armHandEditedPrompt(elements);
+    const field = elements.get(id);
+    field.value = "改过的文案";
+    for (const handler of field.listeners.input) handler();
+    assert.equal(armed.prompt.value, armed.edited, id);
+  }
+
+  const retried = armHandEditedPrompt(elements);
+  await app.generateImage();
+  assert.equal(sent.at(-1), retried.edited);
+  await app.generateImage(app.state.lastRun);
+  assert.equal(retried.prompt.value, retried.edited);
+  assert.equal(app.state.promptManuallyEdited, true);
+  await app.generateImage();
+  assert.equal(sent.at(-1), retried.edited);
 });
